@@ -1,0 +1,312 @@
+name: VesperAI WebView APK
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - VesperAI-WebView-Android-Project.zip
+      - VesperAI-WebView-Android-Project-Fixed.zip
+      - scripts/patch-webview-project.py
+      - scripts/fix-webview-runtime.py
+      - scripts/fix-native-live.py
+      - scripts/fix-native-camera.py
+      - scripts/update-prompt-time.py
+      - scripts/patch-message-actions.py
+      - scripts/fix-native-message-actions.py
+      - scripts/patch-native-composer.py
+      - scripts/patch-website-url.py
+      - scripts/patch-native-share-hosts.py
+      - scripts/patch-historical-tool-context.py
+      - scripts/end-conversation-patch.b64
+      - scripts/replace-termination-prompt.py
+      - scripts/patch-screen-share-live.part1
+      - scripts/patch-screen-share-live.part2
+      - scripts/patch-screen-share-live.part3
+      - scripts/patch-screen-share-live.part4
+      - scripts/patch-screen-share-live.part5
+      - scripts/patch-screen-share-live.part6
+      - scripts/conversation-actions-patch-1.b64
+      - scripts/conversation-actions-patch-2a.b64
+      - scripts/conversation-actions-patch-2b-full.b64
+      - scripts/conversation-actions-patch-3.b64
+      - scripts/conversation-actions-patch-4a.b64
+      - scripts/conversation-actions-patch-4b.b64
+      - scripts/conversation-actions-patch-5.b64
+      - scripts/conversation-actions-patch-6.b64
+      - scripts/message-actions-part-1.txt
+      - scripts/message-actions-part-2.b64
+      - scripts/message-actions-part-3.b64
+      - scripts/message-actions-part-4.b64
+      - scripts/message-actions.css
+      - .github/workflows/vesperai-webview.yml
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build:
+    name: Build WebView Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract the exact WebView project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP='VesperAI-WebView-Android-Project.zip'
+          if [ ! -s "$ZIP" ]; then ZIP='VesperAI-WebView-Android-Project-Fixed.zip'; fi
+          test -s "$ZIP"
+          echo "Using source archive: $ZIP"
+          mkdir -p project
+          unzip -q "$ZIP" -d project
+          test -f project/settings.gradle.kts
+          test -f project/build.gradle.kts
+          test -f project/app/build.gradle.kts
+          test -f project/app/src/main/AndroidManifest.xml
+          test -f project/app/src/main/java/ai/vesper/app/MainActivity.kt
+          test -f project/app/src/main/assets/vesper/index.html
+
+      - name: Apply WebView Android compatibility fixes when needed
+        shell: bash
+        run: |
+          set -euo pipefail
+          MAIN='project/app/src/main/java/ai/vesper/app/MainActivity.kt'
+          DOC='project/app/src/main/assets/vesper/src/document-generator.js'
+          if grep -q 'WebViewCompat.addWebMessageListener' "$MAIN" && grep -q 'WindowInsetsCompat.Type.systemBars' "$MAIN" && grep -q 'vesper-download://' "$DOC"; then
+            echo 'The ZIP already contains the native download bridge and edge-to-edge insets handling; skipping the legacy patch script.'
+          else
+            echo 'Applying compatibility fixes to the older source project.'
+            python3 scripts/patch-webview-project.py project
+          fi
+          grep -q 'WebViewCompat.addWebMessageListener' "$MAIN"
+          grep -q 'vesper-download://' "$DOC"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('project/app/src/main/java/ai/vesper/app/MainActivity.kt')
+          s = p.read_text()
+          s = s.replace('handleNativeMessage(message.data, replyProxy)', 'handleNativeMessage(message.data ?: "", replyProxy)')
+          p.write_text(s)
+          PY
+
+      - name: Fix Android Live microphone startup and tablet system-bar layout
+        run: python3 scripts/fix-webview-runtime.py project
+
+      - name: Use native Android audio capture for Live mode and protect the sidebar footer
+        run: python3 scripts/fix-native-live.py project
+
+      - name: Route image capture to Android camera app
+        run: python3 scripts/fix-native-camera.py project
+
+      - name: Add device-local date and time to the base system prompt
+        run: python3 scripts/update-prompt-time.py
+
+      - name: Restore the latest successful patched source artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf project
+          mkdir -p project
+
+      - name: Download latest successful patched source artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: VesperAI-WebView-Source-Project
+          path: project
+          repository: ${{ github.repository }}
+          run-id: 49468804067
+          github-token: ${{ github.token }}
+
+      # Run #48 is the newest successful source baseline.
+      - name: Replace session termination prompt
+        run: python3 scripts/replace-termination-prompt.py project
+
+      - name: Add native Android Share Screen Live mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import base64
+          import zlib
+
+          encoded = b''.join(
+              Path(f'scripts/patch-screen-share-live.part{index}').read_bytes()
+              for index in range(1, 7)
+          )
+          script = zlib.decompress(base64.b64decode(encoded))
+          Path('/tmp/patch-screen-share-live.py').write_bytes(script)
+          PY
+          python3 /tmp/patch-screen-share-live.py project
+
+      - name: Align Java and Kotlin JVM targets
+        working-directory: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('app/build.gradle.kts')
+          s = p.read_text()
+          needle = '    compileSdk = 35\n'
+          addition = needle + '    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }\n'
+          if 'sourceCompatibility = JavaVersion.VERSION_17' not in s:
+              if needle not in s:
+                  raise SystemExit('Could not locate compileSdk declaration')
+              s = s.replace(needle, addition, 1)
+          p.write_text(s)
+          PY
+          grep -A4 'compileOptions' app/build.gradle.kts
+
+      - name: Increment Android app version
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('project/app/build.gradle.kts')
+          s = p.read_text()
+          code = re.search(r'versionCode = (\d+)', s)
+          name = re.search(r'versionName = "(\d+)\.(\d+)\.(\d+)"', s)
+          if not code or not name:
+              raise SystemExit('Could not safely read the current Android app version.')
+          next_code = int(code.group(1)) + 1
+          major, minor, patch = map(int, name.groups())
+          next_name = f'{major}.{minor}.{patch + 1}'
+          s = re.sub(r'versionCode = \d+', f'versionCode = {next_code}', s, count=1)
+          s = re.sub(r'versionName = "[0-9]+\.[0-9]+\.[0-9]+"', f'versionName = "{next_name}"', s, count=1)
+          p.write_text(s)
+          PY
+          grep -n 'versionCode' project/app/build.gradle.kts
+          grep -n 'versionName' project/app/build.gradle.kts
+
+      - name: Install VesperAI launcher logo
+        shell: bash
+        run: |
+          set -euo pipefail
+          RES='project/app/src/main/res'
+          mkdir -p "$RES/mipmap-anydpi" "$RES/mipmap-anydpi-v26" "$RES/drawable"
+          cat > "$RES/drawable/ic_launcher_foreground.xml" <<'XML'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="128" android:viewportHeight="128">
+              <path android:fillColor="#00000000" android:strokeColor="#8FA8FF"
+                  android:strokeWidth="5" android:strokeLineJoin="round"
+                  android:pathData="M64,10 L78,43 L111,57 L78,71 L64,104 L50,71 L17,57 L50,43 Z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+                  android:strokeWidth="3.5" android:strokeLineJoin="round"
+                  android:pathData="M64,35 L72,54 L91,62 L72,70 L64,89 L56,70 L37,62 L56,54 Z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#96D4FF"
+                  android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M94,17 L94,30 M87.5,23.5 L100.5,23.5 M28,87 L28,96 M23.5,91.5 L32.5,91.5"/>
+          </vector>
+          XML
+          cat > "$RES/drawable/ic_launcher_background.xml" <<'XML'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#08090D" android:pathData="M0,0h108v108h-108z"/>
+          </vector>
+          XML
+          cat > "$RES/mipmap-anydpi-v26/ic_launcher.xml" <<'XML'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background"/>
+              <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+          </adaptive-icon>
+          XML
+          cat > "$RES/mipmap-anydpi/ic_launcher.xml" <<'XML'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp" android:height="48dp"
+              android:viewportWidth="128" android:viewportHeight="128">
+              <path android:fillColor="#08090D" android:pathData="M0,0h128v128h-128z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#8FA8FF"
+                  android:strokeWidth="5" android:strokeLineJoin="round"
+                  android:pathData="M64,10 L78,43 L111,57 L78,71 L64,104 L50,71 L17,57 L50,43 Z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#FFFFFF"
+                  android:strokeWidth="3.5" android:strokeLineJoin="round"
+                  android:pathData="M64,35 L72,54 L91,62 L72,70 L64,89 L56,70 L37,62 L56,54 Z"/>
+              <path android:fillColor="#00000000" android:strokeColor="#96D4FF"
+                  android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M94,17 L94,30 M87.5,23.5 L100.5,23.5 M28,87 L28,96 M23.5,91.5 L32.5,91.5"/>
+          </vector>
+          XML
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('project/app/src/main/AndroidManifest.xml')
+          s = p.read_text()
+          s = s.replace('android:icon="@android:drawable/sym_def_app_icon"', 'android:icon="@mipmap/ic_launcher"')
+          s = s.replace('android:roundIcon="@android:drawable/sym_def_app_icon"', 'android:roundIcon="@mipmap/ic_launcher"')
+          s = s.replace('android:icon="@drawable/vesper_logo"', 'android:icon="@mipmap/ic_launcher"')
+          s = s.replace('android:roundIcon="@drawable/vesper_logo"', 'android:roundIcon="@mipmap/ic_launcher"')
+          p.write_text(s)
+          if '@mipmap/ic_launcher' not in s and '@drawable/vesper_logo' not in s:
+              raise SystemExit('No valid Vesper launcher icon reference found')
+          PY
+          grep -n 'icon=' project/app/src/main/AndroidManifest.xml
+
+      - name: Check JavaScript syntax
+        working-directory: project/app/src/main/assets/vesper
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check prompt.js
+          node --check src/app.js
+          node --check src/native-download.js
+          node --check src/document-generator.js
+
+      - name: Upload patched source project for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: VesperAI-WebView-Source-Project
+          path: project/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build debug APK
+        working-directory: project
+        shell: bash
+        run: gradle --no-daemon --stacktrace :app:assembleDebug
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK='project/app/build/outputs/apk/debug/app-debug.apk'
+          test -s "$APK"
+          ls -lh "$APK"
+          file "$APK"
+
+      - name: Upload WebView APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VesperAI-WebView-debug-APK
+          path: project/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
