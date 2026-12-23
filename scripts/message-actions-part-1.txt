@@ -1,0 +1,101 @@
+function closeAssistantMessagePanels() {
+  assistantMessageActionPanel?.remove();
+  assistantMessageActionPanel = null;
+}
+function positionAssistantMessagePanel(panel, trigger, height) {
+  if (!panel || !trigger?.isConnected) return;
+  const width = Math.min(244, window.innerWidth - 16);
+  const rect = trigger.getBoundingClientRect();
+  const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+  let top = rect.bottom + 8;
+  if (top + height > window.innerHeight - 8) top = rect.top - height - 8;
+  top = Math.max(8, Math.min(top, window.innerHeight - height - 8));
+  panel.style.left = `${left}px`;
+  panel.style.top = `${top}px`;
+}
+function formatMessageTimestamp(value) {
+  const date = value ? new Date(value) : new Date();
+  if (!Number.isFinite(date.getTime())) return 'Time unavailable';
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const isYesterday = date.getFullYear() === yesterday.getFullYear() && date.getMonth() === yesterday.getMonth() && date.getDate() === yesterday.getDate();
+  const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (sameDay) return `Today, ${time}`;
+  if (isYesterday) return `Yesterday, ${time}`;
+  const day = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `${day}, ${time}`;
+}
+function makeAssistantPanelAction(label, icon, onClick, extraClass = '') {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `assistant-message-panel-action ${extraClass}`.trim();
+  button.innerHTML = `${icon}<span>${label}</span>`;
+  button.addEventListener('click', onClick);
+  return button;
+}
+function openAssistantMessageActionPanel(message, trigger) {
+  const messageId = String(message?.id || '');
+  if (!messageId || !state.messages.some(item => String(item.id) === messageId && item.role !== 'user')) return;
+  if (assistantMessageActionPanel?.dataset.messageId === messageId) {
+    closeAssistantMessagePanels();
+    return;
+  }
+  closeAssistantMessagePanels();
+  const panel = document.createElement('div');
+  panel.className = 'assistant-message-action-panel';
+  panel.setAttribute('role', 'group');
+  panel.setAttribute('aria-label', 'Assistant message actions');
+  panel.dataset.messageId = messageId;
+  const timestamp = document.createElement('div');
+  timestamp.className = 'assistant-message-action-time';
+  timestamp.textContent = formatMessageTimestamp(message.created_at || message.createdAt);
+  const retry = makeAssistantPanelAction('Retry', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5"></path><path d="M20 12a8 8 0 1 1-2.2-5.5L20 9"></path></svg>', async () => {
+    closeAssistantMessagePanels();
+    await retryAssistantMessage(message);
+  });
+  const branch = makeAssistantPanelAction('Branch in new chat', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v10a4 4 0 0 0 4 4h8"></path><path d="m14 14 4 4-4 4"></path><circle cx="6" cy="4" r="2"></circle></svg>', async () => {
+    closeAssistantMessagePanels();
+    await branchAssistantMessage(message);
+  });
+  panel.append(timestamp, retry, branch);
+  document.body.append(panel);
+  assistantMessageActionPanel = panel;
+  positionAssistantMessagePanel(panel, trigger, 136);
+}
+function bytesToBase64Url(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length)));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+function base64UrlToBytes(value) {
+  const normalized = String(value || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+async function createSharedMessageUrl(message) {
+  const content = stripGeneratedFileMarkers(message?.content || '');
+  if (!content.trim()) throw new Error('This response has no text to share.');
+  const rawBytes = new TextEncoder().encode(JSON.stringify({ version: 1, type: 'vesper-assistant-message', content }));
+  let storedBytes = rawBytes;
+  let prefix = 'r.';
+  if ('CompressionStream' in window) {
+    try {
+      const stream = new Blob([rawBytes]).stream().pipeThrough(new CompressionStream('gzip'));
+      const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+      if (compressed.length < rawBytes.length) { storedBytes = compressed; prefix = 'g.'; }
+    } catch (error) { console.warn('Message compression was unavailable; using an uncompressed share link.', error); }
+  }
+  const token = `${prefix}${bytesToBase64Url(storedBytes)}`;
+  if (token.length > 1200000) throw new Error('This response is too large to fit safely in a share link.');
+  const url = new URL(window.location.href);
+  url.searchParams.set('vesper-share', token);
+  url.hash = '';
+  return url.href;
+}
