@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -21,6 +21,18 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Unzip source archive
+        run: |
+          ZIP_FILE=$(ls *.zip | head -n 1)
+          echo "Extracting $ZIP_FILE..."
+          unzip -o "$ZIP_FILE" -d source_src
+          if [ -f "source_src/gradlew" ]; then
+            cp -r source_src/. .
+          else
+            INNER_DIR=$(find source_src -maxdepth 2 -name "gradlew" -exec dirname {} \; | head -n 1)
+            cp -r "$INNER_DIR"/. .
+          fi
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
