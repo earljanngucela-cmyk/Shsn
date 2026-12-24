@@ -1,14 +1,26 @@
-name: Build Debug WebView APK
+name: Build Debug APK
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - VesperAI-WebView-Source-Project-GIF-Patched.zip
+      - VesperAI-WebView-Android-Project.zip
+      - VesperAI-WebView-Android-Project-Fixed.zip
+      - .github/workflows/*.yml
+      - .github/workflows/*.yaml
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build Debug APK
     runs-on: ubuntu-latest
-
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -19,29 +31,64 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
-      - name: Unzip source archive
+      - name: Install Android SDK components
+        shell: bash
         run: |
-          ZIP_FILE=$(ls *.zip | head -n 1)
-          echo "Extracting $ZIP_FILE..."
-          unzip -o "$ZIP_FILE" -d source_src
-          if [ -f "source_src/gradlew" ]; then
-            cp -r source_src/. .
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Extract project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP='VesperAI-WebView-Source-Project-GIF-Patched.zip'
+          if [ ! -s "$ZIP" ]; then ZIP='VesperAI-WebView-Android-Project.zip'; fi
+          if [ ! -s "$ZIP" ]; then ZIP='VesperAI-WebView-Android-Project-Fixed.zip'; fi
+          if [ ! -s "$ZIP" ]; then ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1 || true); fi
+          test -n "${ZIP:-}" && test -s "$ZIP"
+          echo "Using source archive: $ZIP"
+          rm -rf project
+          mkdir -p project
+          unzip -q "$ZIP" -d project
+          test -f project/settings.gradle.kts || test -f project/settings.gradle
+          test -f project/build.gradle.kts || test -f project/build.gradle
+          test -f project/app/build.gradle.kts || test -f project/app/build.gradle
+
+      - name: Build debug APK
+        working-directory: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon --stacktrace :app:assembleDebug
           else
-            INNER_DIR=$(find source_src -maxdepth 2 -name "gradlew" -exec dirname {} \; | head -n 1)
-            cp -r "$INNER_DIR"/. .
+            gradle --no-daemon --stacktrace :app:assembleDebug
           fi
 
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=$(find project/app/build/outputs/apk/debug -maxdepth 2 -name '*.apk' -type f | head -n 1)
+          test -n "${APK:-}" && test -s "$APK"
+          ls -lh "$APK"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
-
-      - name: Upload Debug APK artifact
+      - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: app-debug-apk
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 14
